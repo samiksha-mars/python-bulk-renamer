@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Rename many files at once, with a preview before anything changes."""
 
+import argparse
+import fnmatch
 import os
 import re
+import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -131,3 +134,93 @@ def _same_file(a, b):
         return os.path.samefile(a, b)
     except OSError:
         return False
+
+
+def list_files(directory, pattern="*", include_hidden=False):
+    """Regular files in directory (not recursive) matching a glob pattern, sorted by name."""
+    files = []
+    for entry in os.scandir(directory):
+        if not include_hidden and entry.name.startswith("."):
+            continue
+        if entry.is_file() and fnmatch.fnmatch(entry.name, pattern):
+            files.append(Path(entry.path))
+    return sorted(files, key=lambda p: p.name)
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Rename many files at once. Shows a preview unless --apply is given.")
+    parser.add_argument("directory", nargs="?", default=".", help="folder containing the files (default: .)")
+    parser.add_argument("-g", "--glob", default="*", help="only rename files matching this pattern, e.g. '*.jpg'")
+    parser.add_argument("--hidden", action="store_true", help="include hidden files")
+    parser.add_argument("-r", "--replace", nargs=2, metavar=("OLD", "NEW"), help="replace OLD with NEW")
+    parser.add_argument("--regex", action="store_true", help="treat OLD as a regular expression")
+    parser.add_argument("-i", "--ignore-case", action="store_true", help="case-insensitive matching")
+    parser.add_argument("--prefix", default="", help="text to add before the name")
+    parser.add_argument("--suffix", default="", help="text to add after the name (before the extension)")
+    parser.add_argument("--case", choices=sorted(CASES), help="change the case of the name")
+    parser.add_argument("-n", "--number", type=int, metavar="START", help="number files in order, starting at START")
+    parser.add_argument("--width", type=int, default=1, help="zero-pad numbers to this width (default: 1)")
+    parser.add_argument("--sep", default="_", help="separator after the number (default: _)")
+    parser.add_argument("--include-ext", action="store_true", help="also apply rules to the extension")
+    parser.add_argument("--apply", action="store_true", help="actually rename the files")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.width < 1:
+        parser.error("--width must be at least 1")
+    if args.replace and args.regex:
+        try:
+            re.compile(args.replace[0])
+        except re.error as error:
+            parser.error(f"invalid regular expression: {error}")
+
+    rules = Rules(
+        find=args.replace[0] if args.replace else None,
+        replace=args.replace[1] if args.replace else "",
+        regex=args.regex,
+        ignore_case=args.ignore_case,
+        prefix=args.prefix,
+        suffix=args.suffix,
+        case=args.case,
+        number_start=args.number,
+        number_width=args.width,
+        number_sep=args.sep,
+        include_ext=args.include_ext,
+    )
+
+    try:
+        files = list_files(args.directory, args.glob, args.hidden)
+    except OSError as error:
+        print(f"error: cannot read {args.directory}: {error.strerror or error}", file=sys.stderr)
+        return 2
+    try:
+        renames = plan(files, rules)
+    except (RenameError, re.error) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    if not renames:
+        print("Nothing to rename.")
+        return 0
+    width = max(len(source.name) for source, _ in renames)
+    for source, target in renames:
+        print(f"{source.name:<{width}}  ->  {target.name}")
+
+    if not args.apply:
+        print(f"\n{len(renames)} file(s) would be renamed. Run again with --apply to rename them.")
+        return 0
+    try:
+        apply(renames)
+    except OSError as error:
+        print(f"error: rename failed, changes were rolled back: {error}", file=sys.stderr)
+        return 1
+    print(f"\nRenamed {len(renames)} file(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
