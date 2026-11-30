@@ -46,13 +46,7 @@ def new_name(name, index, rules):
     """Apply the rules to one file name. ``index`` is the file's 0-based position, for numbering."""
     stem, ext = split_name(name, rules.include_ext)
     if rules.find:
-        flags = re.IGNORECASE if rules.ignore_case else 0
-        if rules.regex:
-            stem = re.sub(rules.find, rules.replace, stem, flags=flags)
-        elif rules.ignore_case:
-            stem = re.sub(re.escape(rules.find), lambda _: rules.replace, stem, flags=flags)
-        else:
-            stem = stem.replace(rules.find, rules.replace)
+        stem = _find_replace(stem, rules)
     if rules.case:
         stem = CASES[rules.case](stem)
     if rules.number_start is not None:
@@ -60,20 +54,40 @@ def new_name(name, index, rules):
     return f"{rules.prefix}{stem}{rules.suffix}{ext}"
 
 
+def _find_replace(text, rules):
+    """Replace rules.find with rules.replace in text: as a regex, or literally."""
+    if rules.regex:
+        flags = re.IGNORECASE if rules.ignore_case else 0
+        return re.sub(rules.find, rules.replace, text, flags=flags)
+    if rules.ignore_case:
+        # A function replacement keeps backslashes in the literal text from being expanded.
+        return re.sub(re.escape(rules.find), lambda _: rules.replace, text, flags=re.IGNORECASE)
+    return text.replace(rules.find, rules.replace)
+
+
 def plan(paths, rules):
     """Return [(old_path, new_path)] for every file whose name changes.
 
     Raises RenameError if the result would be invalid or would lose a file.
     """
-    paths = [Path(p) for p in paths]
     renames = []
-    for index, path in enumerate(paths):
+    for index, path in enumerate(map(Path, paths)):
         target = new_name(path.name, index, rules)
-        if not target or target in (".", "..") or "/" in target or os.sep in target or "\0" in target:
+        if not _is_valid_name(target):
             raise RenameError(f"{path.name!r} would get an invalid name {target!r}")
         if target != path.name:
             renames.append((path, path.with_name(target)))
+    _check_conflicts(renames)
+    return renames
 
+
+def _is_valid_name(name):
+    """True if name can be used as a single file name inside the same folder."""
+    return bool(name) and name not in (".", "..") and not any(c in name for c in ("/", os.sep, "\0"))
+
+
+def _check_conflicts(renames):
+    """Raise RenameError if two files would get the same name or an untouched file would be overwritten."""
     sources = {path for path, _ in renames}
     targets = {}
     for source, target in renames:
@@ -82,7 +96,6 @@ def plan(paths, rules):
         targets[target] = source
         if target.exists() and target not in sources and not _same_file(source, target):
             raise RenameError(f"{source.name!r} -> {target.name!r} would overwrite an existing file")
-    return renames
 
 
 def apply(renames):
@@ -91,29 +104,32 @@ def apply(renames):
     If a rename fails, files that were already moved are put back where possible
     and the original OSError is re-raised.
     """
-    staged = []  # (source, temp, target)
-    done = []  # (source, target)
+    staged = []  # (source, temp, target), in the order the files were moved to temp
+    finished = 0  # how many staged files have reached their target
     try:
         for source, target in renames:
             temp = _temp_name(source)
             source.rename(temp)
             staged.append((source, temp, target))
-        while staged:
-            source, temp, target = staged[0]
+        for _, temp, target in staged:
             temp.rename(target)
-            staged.pop(0)
-            done.append((source, target))
+            finished += 1
     except OSError:
-        # Completed renames go back to temporary names first, because in a swap their
-        # original names are taken; then every temporary file returns to its source.
-        pending = [(source, temp) for source, temp, _ in staged]
-        for source, target in done:
-            temp = _temp_name(source)
-            if _try_rename(target, temp):
-                pending.append((source, temp))
-        for source, temp in pending:
-            _try_rename(temp, source)
+        _roll_back(staged, finished)
         raise
+
+
+def _roll_back(staged, finished):
+    """Best-effort undo of a partly applied plan: the first `finished` staged files are at their target."""
+    # Finished renames go back to temporary names first, because in a swap their
+    # original names are taken; then every temporary file returns to its source.
+    pending = [(source, temp) for source, temp, _ in staged[finished:]]
+    for source, _, target in staged[:finished]:
+        temp = _temp_name(source)
+        if _try_rename(target, temp):
+            pending.append((source, temp))
+    for source, temp in pending:
+        _try_rename(temp, source)
 
 
 def _temp_name(path):
@@ -167,7 +183,8 @@ def build_parser():
     return parser
 
 
-def main(argv=None):
+def parse_args(argv=None):
+    """Parse and validate the command line; exits with a usage error on bad options."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.width < 1:
@@ -177,8 +194,11 @@ def main(argv=None):
             re.compile(args.replace[0])
         except re.error as error:
             parser.error(f"invalid regular expression: {error}")
+    return args
 
-    rules = Rules(
+
+def rules_from_args(args):
+    return Rules(
         find=args.replace[0] if args.replace else None,
         replace=args.replace[1] if args.replace else "",
         regex=args.regex,
@@ -192,6 +212,10 @@ def main(argv=None):
         include_ext=args.include_ext,
     )
 
+
+def main(argv=None):
+    args = parse_args(argv)
+    rules = rules_from_args(args)
     try:
         files = list_files(args.directory, args.glob, args.hidden)
     except OSError as error:

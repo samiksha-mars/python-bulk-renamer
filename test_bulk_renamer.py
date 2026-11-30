@@ -116,6 +116,12 @@ class ApplyTest(TempDirTestCase):
             apply([(a, b), (b, a), (self.touch("c.txt")[0], bad_target)])
         self.assertEqual(self.contents(), {"a.txt": "a.txt", "b.txt": "b.txt", "c.txt": "c.txt"})
 
+    def test_rollback_when_moving_to_temp_fails(self):
+        a, b = self.touch("a.txt", "b.txt")
+        with self.assertRaises(OSError):
+            apply([(a, b), (b, a), (self.root / "missing.txt", self.root / "x.txt")])
+        self.assertEqual(self.contents(), {"a.txt": "a.txt", "b.txt": "b.txt"})
+
 
 class ListFilesTest(TempDirTestCase):
 
