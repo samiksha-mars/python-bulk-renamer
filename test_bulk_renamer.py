@@ -86,6 +86,12 @@ class PlanTest(TempDirTestCase):
         with self.assertRaisesRegex(RenameError, "overwrite"):
             plan(files, Rules(find="a", replace="b"))
 
+    def test_would_overwrite_dangling_symlink(self):
+        (self.root / "b.txt").symlink_to(self.root / "unmounted" / "b.txt")
+        files = self.touch("a.txt")
+        with self.assertRaisesRegex(RenameError, "overwrite"):
+            plan(files, Rules(find="a", replace="b"))
+
     def test_empty_name_rejected(self):
         files = self.touch("abc")
         with self.assertRaisesRegex(RenameError, "invalid name"):

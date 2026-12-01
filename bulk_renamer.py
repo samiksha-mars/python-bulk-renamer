@@ -94,7 +94,8 @@ def _check_conflicts(renames):
         if target in targets:
             raise RenameError(f"{targets[target].name!r} and {source.name!r} would both become {target.name!r}")
         targets[target] = source
-        if target.exists() and target not in sources and not _same_file(source, target):
+        # lexists: a dangling symlink is still a file that the rename would replace.
+        if os.path.lexists(target) and target not in sources and not _same_file(source, target):
             raise RenameError(f"{source.name!r} -> {target.name!r} would overwrite an existing file")
 
 
